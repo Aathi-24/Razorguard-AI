@@ -1,46 +1,94 @@
 <!DOCTYPE html>
 <html>
+
 <head>
+
     <title>RazorGuard AI - Test Payment</title>
 
     <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 
     <style>
+
         body {
             font-family: Arial, sans-serif;
             background: #0f172a;
             color: white;
+
             display: flex;
             justify-content: center;
             align-items: center;
-            height: 100vh;
+
+            min-height: 100vh;
+            margin: 0;
         }
 
         .container {
+
             background: #1e293b;
+
             padding: 40px;
+
             border-radius: 15px;
+
             text-align: center;
-            width: 400px;
+
+            width: 420px;
+        }
+
+        h1 {
+            margin-bottom: 10px;
+        }
+
+        input {
+
+            width: 90%;
+
+            padding: 14px;
+
+            margin: 20px 0;
+
+            border-radius: 8px;
+
+            border: none;
+
+            font-size: 18px;
         }
 
         button {
+
             background: #3399cc;
+
             color: white;
+
             border: none;
+
             padding: 14px 30px;
+
             border-radius: 8px;
+
             font-size: 16px;
+
             cursor: pointer;
+
+            width: 95%;
         }
 
         button:hover {
             opacity: 0.9;
         }
+
+        .info {
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
     </style>
+
 </head>
 
+
 <body>
+
 
 <div class="container">
 
@@ -48,28 +96,82 @@
 
     <h2>Test Payment</h2>
 
-    <p>Amount: ₹500</p>
+    <p class="info">
+        Enter an amount to simulate a Razorpay payment.
+    </p>
+
+
+    <input
+        type="number"
+        id="amount"
+        placeholder="Enter amount in ₹"
+        value="500"
+        min="1"
+    />
+
 
     <button onclick="startPayment()">
-        Pay ₹500
+        Pay Now
     </button>
 
 </div>
 
+
 <script>
 
+
 async function startPayment() {
+
+    const amount = parseFloat(
+        document.getElementById("amount").value
+    );
+
+
+    if (!amount || amount <= 0) {
+
+        alert("Please enter a valid amount.");
+
+        return;
+    }
+
 
     try {
 
         // Create Razorpay order
-        const response = await fetch("/payments/create-order", {
-            method: "POST"
-        });
+
+        const response = await fetch(
+            "/payments/create-order",
+            {
+
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json"
+                },
+
+                body: JSON.stringify({
+                    amount: amount
+                })
+
+            }
+        );
+
+
+        if (!response.ok) {
+
+            const error = await response.json();
+
+            alert(error.detail || "Unable to create order.");
+
+            return;
+        }
+
 
         const order = await response.json();
 
-        console.log("Order:", order);
+
+        console.log("Razorpay Order:", order);
+
 
         const options = {
 
@@ -85,17 +187,24 @@ async function startPayment() {
 
             order_id: order.order_id,
 
-            handler: function (response) {
 
-                console.log("Payment successful:", response);
+            handler: function(response) {
+
+                console.log(
+                    "Payment successful:",
+                    response
+                );
+
 
                 alert(
                     "Payment successful!\n\n" +
+
                     "Payment ID: " +
                     response.razorpay_payment_id
                 );
 
             },
+
 
             theme: {
                 color: "#3399cc"
@@ -103,21 +212,30 @@ async function startPayment() {
 
         };
 
-        const razorpay = new Razorpay(options);
+
+        const razorpay =
+            new Razorpay(options);
+
 
         razorpay.open();
+
 
     } catch (error) {
 
         console.error(error);
 
-        alert("Unable to create payment order.");
+        alert(
+            "Something went wrong while creating the payment."
+        );
 
     }
 
 }
 
+
 </script>
 
+
 </body>
+
 </html>

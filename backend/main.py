@@ -6,12 +6,15 @@ from fastapi import FastAPI, Depends, Request, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
+from risk_intelligence import generate_intelligence
 
 from schemas import TransactionRequest
 from risk_engine import calculate_risk
 from database import engine, get_db
 from models import Base, Transaction
 from razorpay_client import client
+from pydantic import BaseModel
+
 
 
 # Create database tables
@@ -136,10 +139,22 @@ RAZORPAY_WEBHOOK_SECRET = os.getenv(
     "RAZORPAY_WEBHOOK_SECRET"
 )
 
+class PaymentOrderRequest(BaseModel):
+    amount: float
+
 @app.post("/payments/create-order")
-def create_order():
+def create_order(payment: PaymentOrderRequest):
+
+    if payment.amount <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Amount must be greater than 0"
+        )
+
+    amount_in_paise = int(payment.amount * 100)
+
     order_data = {
-        "amount": 50000,
+        "amount": amount_in_paise,
         "currency": "INR",
         "receipt": "razorguard_test_001"
     }
@@ -233,22 +248,75 @@ async def razorpay_webhook(
             }
 
         # 7. Create transaction object for RazorGuard
+        customer_id = payment.get("email")
+
+        intelligence = generate_intelligence(
+            db=db,
+            customer_id=customer_id,
+            amount=amount_in_rupees
+        )
+
+        customer_data = intelligence["customer"]
+        velocity_data = intelligence["velocity"]
+        amount_data = intelligence["amount_analysis"]
+
         transaction = TransactionRequest(
             transaction_id=payment_id,
             amount=amount_in_rupees,
             currency=currency,
-            customer_id=payment.get("email"),
+            customer_id=customer_id,
             ip_address=None,
             ip_risk=False,
             device_id=None,
             device_reused=False,
             location=None,
-            account_age_days=30,
+            account_age_days=customer_data["account_age_days"],
             failed_attempts=0
         )
 
+        # Add dynamic intelligence to the transaction
+        transaction.velocity_risk = velocity_data["velocity_risk"]
+        transaction.amount_anomaly = amount_data["amount_anomaly"]
+
         # 8. Run RazorGuard Risk Engine
         risk_result = calculate_risk(transaction)
+
+        print("\n------------------------------")
+        print("RISK INTELLIGENCE")
+        print("------------------------------")
+
+        print(
+            "Previous Transactions:",
+            customer_data["transaction_count"]
+        )
+
+        print(
+            "Customer Average:",
+            customer_data["average_amount"]
+        )
+
+        print(
+            "Account Age:",
+            customer_data["account_age_days"],
+            "days"
+        )
+
+        print(
+            "Recent Transactions:",
+            velocity_data["recent_transactions"]
+        )
+
+        print(
+            "Velocity Risk:",
+            velocity_data["velocity_risk"]
+        )
+
+        print(
+            "Amount Anomaly:",
+            amount_data["amount_anomaly"]
+        )
+
+        print("------------------------------")
 
         print("\nRISK ANALYSIS")
         print("Risk Score:", risk_result["risk_score"])
