@@ -1,11 +1,17 @@
-from fastapi import FastAPI, Depends
+import os
+import hmac
+import hashlib
+
+from fastapi import FastAPI, Depends, Request, HTTPException
+from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
+from dotenv import load_dotenv
 
 from schemas import TransactionRequest
 from risk_engine import calculate_risk
-
 from database import engine, get_db
 from models import Base, Transaction
+from razorpay_client import client
 
 
 # Create database tables
@@ -122,4 +128,168 @@ def get_customer_history(
         "customer_id": customer_id,
         "transaction_count": len(transactions),
         "transactions": transactions
+    }
+
+load_dotenv()
+
+RAZORPAY_WEBHOOK_SECRET = os.getenv(
+    "RAZORPAY_WEBHOOK_SECRET"
+)
+
+@app.post("/payments/create-order")
+def create_order():
+    order_data = {
+        "amount": 50000,
+        "currency": "INR",
+        "receipt": "razorguard_test_001"
+    }
+
+    order = client.order.create(data=order_data)
+
+    return {
+        "order_id": order["id"],
+        "amount": order["amount"],
+        "currency": order["currency"]
+    }
+
+@app.get("/checkout", response_class=HTMLResponse)
+def checkout():
+    with open("checkout.html", "r", encoding="utf-8") as file:
+        return file.read()
+
+@app.post("/webhooks/razorpay")
+async def razorpay_webhook(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    # 1. Read the raw request body
+    payload = await request.body()
+
+    # 2. Get Razorpay signature
+    signature = request.headers.get("X-Razorpay-Signature")
+
+    if not signature:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing Razorpay signature"
+        )
+
+    # 3. Validate webhook signature
+    expected_signature = hmac.new(
+        RAZORPAY_WEBHOOK_SECRET.encode(),
+        payload,
+        hashlib.sha256
+    ).hexdigest()
+
+    if not hmac.compare_digest(signature, expected_signature):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid webhook signature"
+        )
+
+    # 4. Convert payload into JSON
+    data = await request.json()
+
+    event = data.get("event")
+
+    print("\n==============================")
+    print("RAZORPAY WEBHOOK RECEIVED")
+    print("Event:", event)
+    print("==============================")
+
+    # 5. We are interested in successful payments
+    if event in ["payment.authorized", "payment.captured"]:
+
+        payment = (
+            data
+            .get("payload", {})
+            .get("payment", {})
+            .get("entity", {})
+        )
+
+        payment_id = payment.get("id")
+        amount = payment.get("amount", 0)
+        currency = payment.get("currency", "INR")
+
+        # Razorpay amount is in paise
+        amount_in_rupees = amount / 100
+
+        print("Payment ID:", payment_id)
+        print("Amount:", amount_in_rupees, currency)
+
+        # 6. Prevent duplicate transaction insertion
+        existing_transaction = (
+            db.query(Transaction)
+            .filter(Transaction.transaction_id == payment_id)
+            .first()
+        )
+
+        if existing_transaction:
+            print("Transaction already processed:", payment_id)
+
+            return {
+                "status": "already_processed",
+                "transaction_id": payment_id
+            }
+
+        # 7. Create transaction object for RazorGuard
+        transaction = TransactionRequest(
+            transaction_id=payment_id,
+            amount=amount_in_rupees,
+            currency=currency,
+            customer_id=payment.get("email"),
+            ip_address=None,
+            ip_risk=False,
+            device_id=None,
+            device_reused=False,
+            location=None,
+            account_age_days=30,
+            failed_attempts=0
+        )
+
+        # 8. Run RazorGuard Risk Engine
+        risk_result = calculate_risk(transaction)
+
+        print("\nRISK ANALYSIS")
+        print("Risk Score:", risk_result["risk_score"])
+        print("Risk Level:", risk_result["risk_level"])
+        print("Recommendation:", risk_result["recommendation"])
+        print("Risk Factors:", risk_result["risk_factors"])
+
+        # 9. Save transaction to database
+        db_transaction = Transaction(
+            transaction_id=payment_id,
+            amount=amount_in_rupees,
+            currency=currency,
+            customer_id=payment.get("email"),
+            ip_address=None,
+            ip_risk=False,
+            device_id=None,
+            device_reused=False,
+            location=None,
+            account_age_days=30,
+            failed_attempts=0,
+            risk_score=risk_result["risk_score"],
+            risk_level=risk_result["risk_level"],
+            recommendation=risk_result["recommendation"]
+        )
+
+        db.add(db_transaction)
+        db.commit()
+        db.refresh(db_transaction)
+
+        print("\nTransaction saved successfully.")
+
+        return {
+            "status": "processed",
+            "transaction_id": payment_id,
+            "amount": amount_in_rupees,
+            "currency": currency,
+            **risk_result
+        }
+
+    # 10. Ignore other webhook events for now
+    return {
+        "status": "received",
+        "event": event
     }

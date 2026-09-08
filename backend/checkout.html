@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>RazorGuard AI - Test Payment</title>
+
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #0f172a;
+            color: white;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+
+        .container {
+            background: #1e293b;
+            padding: 40px;
+            border-radius: 15px;
+            text-align: center;
+            width: 400px;
+        }
+
+        button {
+            background: #3399cc;
+            color: white;
+            border: none;
+            padding: 14px 30px;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            opacity: 0.9;
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <h1>🛡️ RazorGuard AI</h1>
+
+    <h2>Test Payment</h2>
+
+    <p>Amount: ₹500</p>
+
+    <button onclick="startPayment()">
+        Pay ₹500
+    </button>
+
+</div>
+
+<script>
+
+async function startPayment() {
+
+    try {
+
+        // Create Razorpay order
+        const response = await fetch("/payments/create-order", {
+            method: "POST"
+        });
+
+        const order = await response.json();
+
+        console.log("Order:", order);
+
+        const options = {
+
+            key: "rzp_test_TZD1mLGXGrC78x",
+
+            amount: order.amount,
+
+            currency: order.currency,
+
+            name: "RazorGuard AI",
+
+            description: "RazorGuard AI Test Transaction",
+
+            order_id: order.order_id,
+
+            handler: function (response) {
+
+                console.log("Payment successful:", response);
+
+                alert(
+                    "Payment successful!\n\n" +
+                    "Payment ID: " +
+                    response.razorpay_payment_id
+                );
+
+            },
+
+            theme: {
+                color: "#3399cc"
+            }
+
+        };
+
+        const razorpay = new Razorpay(options);
+
+        razorpay.open();
+
+    } catch (error) {
+
+        console.error(error);
+
+        alert("Unable to create payment order.");
+
+    }
+
+}
+
+</script>
+
+</body>
+</html>
