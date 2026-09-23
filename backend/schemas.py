@@ -28,3 +28,8 @@ class TransactionRequest(BaseModel):
     velocity_risk: bool = False
 
     amount_anomaly: bool = False
+
+class PaymentOrderRequest(BaseModel):
+    amount: float
+    customer_id: str
+    device_id: str

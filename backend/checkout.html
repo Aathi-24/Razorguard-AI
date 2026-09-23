@@ -117,6 +117,20 @@
         min="1"
     />
 
+    <input
+    type="text"
+    id="customerId"
+    placeholder="Customer ID / Email"
+    required
+    >
+
+    <input
+        type="text"
+        id="deviceId"
+        placeholder="Device ID"
+        required
+    >
+
 
     <button onclick="startPayment()">
         Pay Now
@@ -133,7 +147,11 @@ async function startPayment() {
     const amount = parseFloat(
         document.getElementById("amount").value
     );
+    
+    const customerId = document.getElementById("customerId").value;
 
+    const deviceId = document.getElementById("deviceId").value;
+    
     const customerEmail = document.getElementById("customerEmail").value;
 
     if (!customerEmail) {
@@ -165,7 +183,9 @@ async function startPayment() {
                 },
 
                 body: JSON.stringify({
-                    amount: amount
+                    amount: amount,
+                    customer_id: customerId,
+                    device_id: deviceId
                 })
 
             }
