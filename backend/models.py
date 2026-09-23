@@ -1,5 +1,5 @@
 from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime
-from datetime import datetime
+from datetime import datetime, timezone
 
 from database import Base
 
@@ -36,3 +36,23 @@ class Transaction(Base):
         DateTime,
         default=datetime.utcnow
     )
+
+class Investigation(Base):
+    __tablename__ = "investigations"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    transaction_id = Column(String, index=True)
+    risk_score = Column(Integer)
+    risk_level = Column(String)
+    risk_factors = Column(String)
+
+    summary = Column(String)
+    evidence = Column(String)
+    reasoning = Column(String)
+    recommendation = Column(String)
+
+    created_at = Column(
+    DateTime(timezone=True),
+    default=lambda: datetime.now(timezone.utc)
+)

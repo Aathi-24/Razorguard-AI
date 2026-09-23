@@ -101,6 +101,14 @@
     </p>
 
 
+    <label for="customerEmail">Customer Email</label>
+    <input
+        type="email"
+        id="customerEmail"
+        placeholder="customer@example.com"
+        required
+    >
+
     <input
         type="number"
         id="amount"
@@ -125,6 +133,13 @@ async function startPayment() {
     const amount = parseFloat(
         document.getElementById("amount").value
     );
+
+    const customerEmail = document.getElementById("customerEmail").value;
+
+    if (!customerEmail) {
+        alert("Please enter a customer email.");
+        return;
+    }
 
 
     if (!amount || amount <= 0) {
@@ -186,6 +201,10 @@ async function startPayment() {
             description: "RazorGuard AI Test Transaction",
 
             order_id: order.order_id,
+
+            prefill: {
+                email: customerEmail
+            },
 
 
             handler: function(response) {

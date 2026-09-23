@@ -7,13 +7,30 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 from risk_intelligence import generate_intelligence
+from ai_investigator import investigate_risk
+from datetime import datetime, timezone
 
 from schemas import TransactionRequest
 from risk_engine import calculate_risk
 from database import engine, get_db
-from models import Base, Transaction
+from models import Base, Transaction, Investigation
 from razorpay_client import client
 from pydantic import BaseModel
+from risk_agent import run_risk_agent
+
+
+def format_investigation(result):
+    evidence = "\n".join(
+        f"- {item}" for item in result.evidence
+    )
+
+    return (
+        "===== RAZORGUARD AI INVESTIGATION =====\n\n"
+        f"Summary: {result.summary}\n\n"
+        f"Evidence:\n{evidence}\n\n"
+        f"Reasoning:\n{result.reasoning}\n\n"
+        f"Recommendation:\n{result.recommendation}"
+    )
 
 
 
@@ -51,8 +68,53 @@ def analyze_transaction(
     db: Session = Depends(get_db)
 ):
 
-    # Calculate risk
+    intelligence = generate_intelligence(
+        db=db,
+        customer_id=transaction.customer_id,
+        amount=transaction.amount
+    )
+    transaction.velocity_risk = intelligence["velocity"]["velocity_risk"]
+    transaction.amount_anomaly = intelligence["amount_analysis"]["amount_anomaly"]
+
     result = calculate_risk(transaction)
+
+    ai_investigation = investigate_risk(
+        transaction_data={
+        "transaction_id": payment_id,
+        "amount": amount,
+        "currency": "INR",
+        "customer_id": customer_id
+        },
+        intelligence=intelligence,
+        risk_result=result
+    )
+
+    investigation = Investigation(
+    transaction_id=payment_id,
+    risk_score=risk_result["risk_score"],
+    risk_level=risk_result["risk_level"],
+    risk_factors=", ".join(risk_result["risk_factors"]),
+    summary=ai_investigation.summary,
+    evidence=" | ".join(ai_investigation.evidence),
+    reasoning=ai_investigation.reasoning,
+    recommendation=ai_investigation.recommendation
+)
+
+    db.add(investigation)
+    db.commit()
+
+    print("\n===== RAZORGUARD AI INVESTIGATION =====")
+    print("Summary:", ai_investigation.summary)
+
+    print("\nEvidence:")
+    for item in ai_investigation.evidence:
+        print("-", item)
+
+    print("\nReasoning:")
+    print(ai_investigation.reasoning)
+
+    print("\nRecommendation:")
+    print(ai_investigation.recommendation)
 
     # Save transaction
     db_transaction = Transaction(
@@ -98,7 +160,9 @@ def analyze_transaction(
 
         "currency": transaction.currency,
 
-        **result
+        **result,
+        "investigation": ai_investigation.model_dump(),
+        "investigation_report": format_investigation(ai_investigation)
     }
 
 @app.get("/transactions")
@@ -113,6 +177,38 @@ def get_transactions(
     )
 
     return transactions
+
+@app.get("/investigations")
+def get_investigations(
+    db: Session = Depends(get_db)
+):
+    investigations = (
+        db.query(Investigation)
+        .order_by(Investigation.created_at.desc())
+        .all()
+    )
+
+    return investigations
+
+@app.get("/transactions/{transaction_id}/investigation")
+def get_transaction_investigation(
+    transaction_id: str,
+    db: Session = Depends(get_db)
+):
+    investigation = (
+        db.query(Investigation)
+        .filter(Investigation.transaction_id == transaction_id)
+        .order_by(Investigation.created_at.desc())
+        .first()
+    )
+
+    if not investigation:
+        return {
+            "status": "not_found",
+            "transaction_id": transaction_id
+        }
+
+    return investigation
 
 @app.get("/customers/{customer_id}/history")
 def get_customer_history(
@@ -131,6 +227,22 @@ def get_customer_history(
         "customer_id": customer_id,
         "transaction_count": len(transactions),
         "transactions": transactions
+    }
+
+@app.get("/customers/{customer_id}/risk-intelligence")
+def get_customer_risk_intelligence(
+    customer_id: str,
+    db: Session = Depends(get_db)
+):
+    intelligence = generate_intelligence(
+        db=db,
+        customer_id=customer_id,
+        amount=0
+    )
+
+    return {
+        "customer_id": customer_id,
+        "intelligence": intelligence
     }
 
 load_dotenv()
@@ -324,6 +436,39 @@ async def razorpay_webhook(
         print("Recommendation:", risk_result["recommendation"])
         print("Risk Factors:", risk_result["risk_factors"])
 
+        ai_investigation = investigate_risk(
+            transaction_data=transaction.model_dump(),
+            intelligence=intelligence,
+            risk_result=risk_result
+        )
+
+        # Save AI investigation to database
+        investigation = Investigation(
+            transaction_id=payment_id,
+            risk_score=risk_result["risk_score"],
+            risk_level=risk_result["risk_level"],
+            risk_factors=", ".join(risk_result["risk_factors"]),
+            summary=ai_investigation.summary,
+            evidence=" | ".join(ai_investigation.evidence),
+            reasoning=ai_investigation.reasoning,
+            recommendation=ai_investigation.recommendation
+        )
+
+        db.add(investigation)
+
+        print("\n===== RAZORGUARD AI INVESTIGATION =====")
+        print("Summary:", ai_investigation.summary)
+
+        print("\nEvidence:")
+        for item in ai_investigation.evidence:
+            print("-", item)
+
+        print("\nReasoning:")
+        print(ai_investigation.reasoning)
+
+        print("\nRecommendation:")
+        print(ai_investigation.recommendation)
+
         # 9. Save transaction to database
         db_transaction = Transaction(
             transaction_id=payment_id,
@@ -335,7 +480,7 @@ async def razorpay_webhook(
             device_id=None,
             device_reused=False,
             location=None,
-            account_age_days=30,
+            account_age_days=transaction.account_age_days,
             failed_attempts=0,
             risk_score=risk_result["risk_score"],
             risk_level=risk_result["risk_level"],
@@ -353,7 +498,9 @@ async def razorpay_webhook(
             "transaction_id": payment_id,
             "amount": amount_in_rupees,
             "currency": currency,
-            **risk_result
+            **risk_result,
+            "investigation": ai_investigation.model_dump(),
+            "investigation_report": format_investigation(ai_investigation)
         }
 
     # 10. Ignore other webhook events for now
