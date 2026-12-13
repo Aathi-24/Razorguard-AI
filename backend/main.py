@@ -3,14 +3,14 @@ import hmac
 import hashlib
 
 from fastapi import FastAPI, Depends, Request, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 from risk_intelligence import generate_intelligence
-from ai_investigator import investigate_risk
+from ai_investigator import InvestigationResult, investigate_risk
 from datetime import datetime, timezone
 
-from schemas import TransactionRequest
+from schemas import TransactionRequest, PaymentOrderRequest
 from risk_engine import calculate_risk
 from database import engine, get_db
 from models import Base, Transaction, Investigation
@@ -80,20 +80,20 @@ def analyze_transaction(
 
     ai_investigation = investigate_risk(
         transaction_data={
-        "transaction_id": payment_id,
-        "amount": amount,
+        "transaction_id": transaction.transaction_id,
+        "amount": transaction.amount,
         "currency": "INR",
-        "customer_id": customer_id
+        "customer_id": transaction.customer_id
         },
         intelligence=intelligence,
         risk_result=result
     )
 
     investigation = Investigation(
-    transaction_id=payment_id,
-    risk_score=risk_result["risk_score"],
-    risk_level=risk_result["risk_level"],
-    risk_factors=", ".join(risk_result["risk_factors"]),
+    transaction_id=transaction.transaction_id,
+    risk_score=result["risk_score"],
+    risk_level=result["risk_level"],
+    risk_factors=", ".join(result["risk_factors"]),
     summary=ai_investigation.summary,
     evidence=" | ".join(ai_investigation.evidence),
     reasoning=ai_investigation.reasoning,
@@ -251,38 +251,51 @@ RAZORPAY_WEBHOOK_SECRET = os.getenv(
     "RAZORPAY_WEBHOOK_SECRET"
 )
 
-class PaymentOrderRequest(BaseModel):
-    amount: float
-
 @app.post("/payments/create-order")
-def create_order(payment: PaymentOrderRequest):
+def create_payment_order(
+    data: PaymentOrderRequest,
+    db: Session = Depends(get_db)
+):
 
-    if payment.amount <= 0:
+    amount = data.amount
+    customer_id = data.customer_id
+    device_id = data.device_id
+
+    if amount <= 0:
         raise HTTPException(
             status_code=400,
-            detail="Amount must be greater than 0"
+            detail="Amount must be greater than zero."
         )
 
-    amount_in_paise = int(payment.amount * 100)
-
     order_data = {
-        "amount": amount_in_paise,
+        "amount": int(amount * 100),
         "currency": "INR",
-        "receipt": "razorguard_test_001"
+        "receipt": "razorguard_test_001",
+        "notes": {
+            "customer_id": customer_id,
+            "device_id": device_id
+        }
     }
 
-    order = client.order.create(data=order_data)
+    order = client.order.create(
+        data=order_data
+    )
 
     return {
         "order_id": order["id"],
         "amount": order["amount"],
-        "currency": order["currency"]
+        "currency": order["currency"],
+        "key_id": os.getenv("RAZORPAY_KEY_ID")
     }
 
 @app.get("/checkout", response_class=HTMLResponse)
 def checkout():
     with open("checkout.html", "r", encoding="utf-8") as file:
         return file.read()
+
+@app.get("/checkout.js")
+def checkout_script():
+    return FileResponse("checkout.js", media_type="application/javascript")
 
 @app.post("/webhooks/razorpay")
 async def razorpay_webhook(
@@ -338,6 +351,11 @@ async def razorpay_webhook(
         amount = payment.get("amount", 0)
         currency = payment.get("currency", "INR")
 
+        notes = payment.get("notes", {})
+
+        customer_id = notes.get("customer_id") or payment.get("email")
+        device_id = notes.get("device_id")
+
         # Razorpay amount is in paise
         amount_in_rupees = amount / 100
 
@@ -360,8 +378,6 @@ async def razorpay_webhook(
             }
 
         # 7. Create transaction object for RazorGuard
-        customer_id = payment.get("email")
-
         intelligence = generate_intelligence(
             db=db,
             customer_id=customer_id,
@@ -371,19 +387,31 @@ async def razorpay_webhook(
         customer_data = intelligence["customer"]
         velocity_data = intelligence["velocity"]
         amount_data = intelligence["amount_analysis"]
+        account_age_days = customer_data["account_age_days"]
 
         transaction = TransactionRequest(
             transaction_id=payment_id,
             amount=amount_in_rupees,
             currency=currency,
+
             customer_id=customer_id,
+
+            device_id=device_id,
+
             ip_address=None,
-            ip_risk=False,
-            device_id=None,
-            device_reused=False,
             location=None,
-            account_age_days=customer_data["account_age_days"],
-            failed_attempts=0
+
+            account_age_days=account_age_days,
+
+            failed_attempts=0,
+
+            device_reused=False,
+
+            velocity_risk=
+                intelligence["velocity"]["velocity_risk"],
+
+            amount_anomaly=
+                intelligence["amount_analysis"]["amount_anomaly"]
         )
 
         # Add dynamic intelligence to the transaction
@@ -392,6 +420,36 @@ async def razorpay_webhook(
 
         # 8. Run RazorGuard Risk Engine
         risk_result = calculate_risk(transaction)
+
+        try:
+            agent_result = run_risk_agent(
+                db=db,
+                transaction_data=transaction.model_dump()
+            )
+        except Exception as error:
+            print("Risk agent unavailable; continuing with risk engine:", error)
+            agent_result = {
+                "tool_calls": [],
+                "evidence": {
+                    "warning": "AI risk agent unavailable; deterministic risk engine used."
+                },
+                "agent_response": "AI risk agent unavailable."
+            }
+
+        print("\n================================")
+        print("RAZORGUARD AI RISK AGENT")
+        print("================================")
+
+        print("Tool Calls:")
+
+        for tool_call in agent_result["tool_calls"]:
+            print(tool_call)
+
+        print("\nCollected Evidence:")
+        print(agent_result["evidence"])
+
+        print("\nAgent Analysis:")
+        print(agent_result["agent_response"])
 
         print("\n------------------------------")
         print("RISK INTELLIGENCE")
@@ -436,11 +494,29 @@ async def razorpay_webhook(
         print("Recommendation:", risk_result["recommendation"])
         print("Risk Factors:", risk_result["risk_factors"])
 
-        ai_investigation = investigate_risk(
-            transaction_data=transaction.model_dump(),
-            intelligence=intelligence,
-            risk_result=risk_result
-        )
+        combined_intelligence = {
+            "risk_intelligence": intelligence,
+            "agent_evidence": agent_result["evidence"]
+        }
+
+        try:
+            ai_investigation = investigate_risk(
+                transaction_data=transaction.model_dump(),
+                intelligence=combined_intelligence,
+                risk_result=risk_result
+            )
+        except Exception as error:
+            print("AI investigation unavailable; using risk engine result:", error)
+            ai_investigation = InvestigationResult(
+                summary="Payment processed using the deterministic risk engine.",
+                evidence=[
+                    "The AI investigation service was unavailable.",
+                    f"Risk engine score: {risk_result['risk_score']}.",
+                    f"Risk engine recommendation: {risk_result['recommendation']}."
+                ],
+                reasoning="The payment was evaluated using the configured deterministic risk rules.",
+                recommendation=risk_result["recommendation"]
+            )
 
         # Save AI investigation to database
         investigation = Investigation(
@@ -474,10 +550,10 @@ async def razorpay_webhook(
             transaction_id=payment_id,
             amount=amount_in_rupees,
             currency=currency,
-            customer_id=payment.get("email"),
+            customer_id=customer_id,
             ip_address=None,
             ip_risk=False,
-            device_id=None,
+            device_id=device_id,
             device_reused=False,
             location=None,
             account_age_days=transaction.account_age_days,

@@ -1,280 +1,156 @@
 <!DOCTYPE html>
-<html>
-
+<html lang="en">
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <title>RazorGuard AI - Test Payment</title>
 
     <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 
     <style>
+        * {
+            box-sizing: border-box;
+        }
 
         body {
+            margin: 0;
             font-family: Arial, sans-serif;
-            background: #0f172a;
-            color: white;
-
+            background: #f5f7fb;
             display: flex;
             justify-content: center;
             align-items: center;
-
             min-height: 100vh;
-            margin: 0;
         }
 
         .container {
-
-            background: #1e293b;
-
-            padding: 40px;
-
-            border-radius: 15px;
-
-            text-align: center;
-
             width: 420px;
+            background: white;
+            padding: 32px;
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
         }
 
         h1 {
-            margin-bottom: 10px;
+            margin-top: 0;
+            text-align: center;
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #666;
+            margin-bottom: 25px;
+        }
+
+        label {
+            display: block;
+            margin-top: 16px;
+            margin-bottom: 6px;
+            font-weight: 600;
         }
 
         input {
-
-            width: 90%;
-
-            padding: 14px;
-
-            margin: 20px 0;
-
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #d5d9e2;
             border-radius: 8px;
-
-            border: none;
-
-            font-size: 18px;
+            font-size: 15px;
         }
 
         button {
-
-            background: #3399cc;
-
-            color: white;
-
+            width: 100%;
+            margin-top: 24px;
+            padding: 13px;
             border: none;
-
-            padding: 14px 30px;
-
             border-radius: 8px;
-
+            background: #111827;
+            color: white;
             font-size: 16px;
-
             cursor: pointer;
-
-            width: 95%;
         }
 
         button:hover {
-            opacity: 0.9;
+            background: #1f2937;
         }
 
-        .info {
-            color: #94a3b8;
+        #status {
+            margin-top: 18px;
+            text-align: center;
             font-size: 14px;
+            color: #555;
         }
 
+        .test-note {
+            margin-top: 20px;
+            padding: 12px;
+            background: #f3f4f6;
+            border-radius: 8px;
+            font-size: 13px;
+            color: #555;
+        }
     </style>
-
 </head>
-
 
 <body>
 
-
 <div class="container">
 
-    <h1>🛡️ RazorGuard AI</h1>
+    <h1>RazorGuard AI</h1>
 
-    <h2>Test Payment</h2>
+    <div class="subtitle">
+        AI-Powered Payment Risk Investigation
+    </div>
 
-    <p class="info">
-        Enter an amount to simulate a Razorpay payment.
-    </p>
-
-
-    <label for="customerEmail">Customer Email</label>
-    <input
-        type="email"
-        id="customerEmail"
-        placeholder="customer@example.com"
-        required
-    >
+    <label for="amount">
+        Amount (₹)
+    </label>
 
     <input
         type="number"
         id="amount"
-        placeholder="Enter amount in ₹"
         value="500"
         min="1"
-    />
+        placeholder="Enter amount"
+    >
+
+    <label for="customerId">
+        Customer ID / Email
+    </label>
 
     <input
-    type="text"
-    id="customerId"
-    placeholder="Customer ID / Email"
-    required
+        type="text"
+        id="customerId"
+        placeholder="example@email.com"
+        required
     >
+
+    <label for="deviceId">
+        Device ID
+    </label>
 
     <input
         type="text"
         id="deviceId"
-        placeholder="Device ID"
+        placeholder="device_001"
         required
     >
-
 
     <button onclick="startPayment()">
         Pay Now
     </button>
 
+    <div id="status">
+        Ready for test payment
+    </div>
+
+    <div class="test-note">
+        <strong>Test Mode</strong><br>
+        Use Razorpay's test payment credentials.
+    </div>
+
 </div>
 
-
-<script>
-
-
-async function startPayment() {
-
-    const amount = parseFloat(
-        document.getElementById("amount").value
-    );
-    
-    const customerId = document.getElementById("customerId").value;
-
-    const deviceId = document.getElementById("deviceId").value;
-    
-    const customerEmail = document.getElementById("customerEmail").value;
-
-    if (!customerEmail) {
-        alert("Please enter a customer email.");
-        return;
-    }
-
-
-    if (!amount || amount <= 0) {
-
-        alert("Please enter a valid amount.");
-
-        return;
-    }
-
-
-    try {
-
-        // Create Razorpay order
-
-        const response = await fetch(
-            "/payments/create-order",
-            {
-
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify({
-                    amount: amount,
-                    customer_id: customerId,
-                    device_id: deviceId
-                })
-
-            }
-        );
-
-
-        if (!response.ok) {
-
-            const error = await response.json();
-
-            alert(error.detail || "Unable to create order.");
-
-            return;
-        }
-
-
-        const order = await response.json();
-
-
-        console.log("Razorpay Order:", order);
-
-
-        const options = {
-
-            key: "rzp_test_TZD1mLGXGrC78x",
-
-            amount: order.amount,
-
-            currency: order.currency,
-
-            name: "RazorGuard AI",
-
-            description: "RazorGuard AI Test Transaction",
-
-            order_id: order.order_id,
-
-            prefill: {
-                email: customerEmail
-            },
-
-
-            handler: function(response) {
-
-                console.log(
-                    "Payment successful:",
-                    response
-                );
-
-
-                alert(
-                    "Payment successful!\n\n" +
-
-                    "Payment ID: " +
-                    response.razorpay_payment_id
-                );
-
-            },
-
-
-            theme: {
-                color: "#3399cc"
-            }
-
-        };
-
-
-        const razorpay =
-            new Razorpay(options);
-
-
-        razorpay.open();
-
-
-    } catch (error) {
-
-        console.error(error);
-
-        alert(
-            "Something went wrong while creating the payment."
-        );
-
-    }
-
-}
-
-
-</script>
-
+<script src="/checkout.js"></script>
 
 </body>
-
 </html>
