@@ -1,106 +1,59 @@
 def calculate_risk(transaction):
-
+    """Deterministic rule-based risk score calculation (0-100)."""
     score = 0
     risk_factors = []
 
-    # --------------------------------
-    # TRANSACTION AMOUNT
-    # --------------------------------
-
+    # Transaction amount
     if transaction.amount >= 50000:
         score += 20
-        risk_factors.append(
-            "Very large transaction amount"
-        )
-
+        risk_factors.append("Very large transaction amount")
     elif transaction.amount >= 20000:
         score += 10
-        risk_factors.append(
-            "Above-normal transaction amount"
-        )
+        risk_factors.append("Above-normal transaction amount")
 
-    # --------------------------------
-    # NEW CUSTOMER
-    # --------------------------------
-
+    # New customer
     if transaction.account_age_days <= 7:
         score += 15
-        risk_factors.append(
-            "New customer account"
-        )
+        risk_factors.append("New customer account")
 
-    # --------------------------------
-    # IP REPUTATION
-    # --------------------------------
-
-    if transaction.ip_risk:
-        score += 25
-        risk_factors.append(
-            "Suspicious IP reputation"
-        )
-
-    # --------------------------------
-    # FAILED ATTEMPTS
-    # --------------------------------
-
+    # Failed payment attempts / pattern
     if transaction.failed_attempts >= 3:
         score += 15
-        risk_factors.append(
-            "Multiple failed payment attempts"
-        )
+        risk_factors.append("Multiple failed payment attempts")
+    elif getattr(transaction, "failure_risk", False):
+        score += 15
+        risk_factors.append("Suspicious failed payment pattern")
 
-    # --------------------------------
-    # DEVICE REUSE
-    # --------------------------------
-
+    # Device reuse across multiple customer accounts
     if transaction.device_reused:
         score += 15
-        risk_factors.append(
-            "Device reused across multiple accounts"
-        )
+        risk_factors.append("Device reused across multiple accounts")
 
-    # --------------------------------
-    # VELOCITY
-    # --------------------------------
-
+    # High transaction velocity
     if getattr(transaction, "velocity_risk", False):
         score += 20
-        risk_factors.append(
-            "High transaction velocity"
-        )
+        risk_factors.append("High transaction velocity")
 
-    # --------------------------------
-    # AMOUNT ANOMALY
-    # --------------------------------
-
+    # Amount anomaly compared with customer baseline
     if getattr(transaction, "amount_anomaly", False):
         score += 20
-        risk_factors.append(
-            "Transaction amount is unusual for this customer"
-        )
+        risk_factors.append("Transaction amount is unusual for this customer")
 
-    # --------------------------------
-    # LIMIT SCORE
-    # --------------------------------
+    # Geographic / location anomaly
+    if getattr(transaction, "location_anomaly", False):
+        score += 15
+        risk_factors.append("Unusual transaction location change")
 
+    # Cap score at 100
     score = min(score, 100)
 
-    # --------------------------------
-    # DECISION
-    # --------------------------------
-
     if score <= 30:
-
         risk_level = "LOW"
         recommendation = "ALLOW"
-
     elif score <= 70:
-
         risk_level = "MEDIUM"
         recommendation = "REVIEW"
-
     else:
-
         risk_level = "HIGH"
         recommendation = "REVIEW"
 
@@ -108,5 +61,5 @@ def calculate_risk(transaction):
         "risk_score": score,
         "risk_level": risk_level,
         "recommendation": recommendation,
-        "risk_factors": risk_factors
+        "risk_factors": risk_factors,
     }

@@ -1,95 +1,107 @@
-import os
 import json
+import os
 
 from dotenv import load_dotenv
 from google import genai
 from sqlalchemy.orm import Session
 
 from risk_intelligence import (
+    analyze_amount,
     analyze_customer_history,
+    analyze_device,
+    analyze_failed_payments,
+    analyze_location,
     analyze_velocity,
-    analyze_amount
 )
-
-from models import Transaction
-
 
 load_dotenv()
 
-api_key = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-if not api_key:
-    raise ValueError("GEMINI_API_KEY is not set in .env")
 
-client = genai.Client(api_key=api_key)
+def _get_client():
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is not set in .env")
+    return genai.Client(api_key=api_key)
 
 
 # ==========================================
 # INTERNAL RISK TOOLS
 # ==========================================
 
-def get_customer_history(
-    db: Session,
-    customer_id: str | None
-):
-    return analyze_customer_history(
-        db=db,
-        customer_id=customer_id
-    )
+
+def get_customer_history(db: Session, customer_id: str | None):
+    return analyze_customer_history(db=db, customer_id=customer_id)
 
 
-def check_velocity(
-    db: Session,
-    customer_id: str | None
-):
-    return analyze_velocity(
-        db=db,
-        customer_id=customer_id
-    )
+def check_velocity(db: Session, customer_id: str | None):
+    return analyze_velocity(db=db, customer_id=customer_id, include_current=True)
 
 
-def analyze_transaction(
-    amount: float,
-    average_amount: float,
-    transaction_count: int
-):
+def analyze_transaction(amount: float, average_amount: float, transaction_count: int):
     return analyze_amount(
         amount=amount,
         average_amount=average_amount,
-        transaction_count=transaction_count
+        transaction_count=transaction_count,
     )
 
 
-def check_device(
+def check_device(db: Session, device_id: str | None, customer_id: str | None):
+    return analyze_device(db=db, device_id=device_id, customer_id=customer_id)
+
+
+def check_failed_payments(
     db: Session,
-    device_id: str | None,
-    customer_id: str | None
+    customer_id: str | None,
+    current_status: str = "SUCCESS",
 ):
-    if not device_id:
-        return {
-            "device_id": None,
-            "device_found": False,
-            "device_reused": False,
-            "accounts_using_device": 0
-        }
-
-    transactions = (
-        db.query(Transaction)
-        .filter(Transaction.device_id == device_id)
-        .all()
+    return analyze_failed_payments(
+        db=db,
+        customer_id=customer_id,
+        current_status=current_status,
+        include_current=True,
     )
 
-    customer_ids = {
-        transaction.customer_id
-        for transaction in transactions
-        if transaction.customer_id
-    }
+
+def check_location(db: Session, customer_id: str | None, location: str | None):
+    return analyze_location(
+        db=db,
+        customer_id=customer_id,
+        current_location=location,
+    )
+
+
+def collect_risk_evidence(db: Session, transaction_data: dict) -> dict:
+    """Deterministic evidence collection helper."""
+    customer_id = transaction_data.get("customer_id")
+    amount = float(transaction_data.get("amount", 0) or 0)
+    device_id = transaction_data.get("device_id")
+    location = transaction_data.get("location")
+    payment_status = transaction_data.get("payment_status", "SUCCESS")
+
+    history = get_customer_history(db=db, customer_id=customer_id)
+    velocity = check_velocity(db=db, customer_id=customer_id)
+    amount_analysis = analyze_transaction(
+        amount=amount,
+        average_amount=history["average_amount"],
+        transaction_count=history["transaction_count"],
+    )
+    device = check_device(db=db, device_id=device_id, customer_id=customer_id)
+    failure_analysis = check_failed_payments(
+        db=db, customer_id=customer_id, current_status=payment_status
+    )
+    location_analysis = check_location(
+        db=db, customer_id=customer_id, location=location
+    )
 
     return {
-        "device_id": device_id,
-        "device_found": len(transactions) > 0,
-        "device_reused": len(customer_ids) > 1,
-        "accounts_using_device": len(customer_ids)
+        "customer_history": history,
+        "velocity": velocity,
+        "amount_analysis": amount_analysis,
+        "device": device,
+        "failure_analysis": failure_analysis,
+        "location_analysis": location_analysis,
     }
 
 
@@ -109,33 +121,31 @@ customer_history_tool = {
         "properties": {
             "customer_id": {
                 "type": "string",
-                "description": "Customer identifier."
+                "description": "Customer identifier.",
             }
         },
-        "required": ["customer_id"]
-    }
+        "required": ["customer_id"],
+    },
 }
-
 
 velocity_tool = {
     "type": "function",
     "name": "check_velocity",
     "description": (
         "Checks the number of recent transactions for a customer "
-        "using the RazorGuard database."
+        "within the last 10 minutes using the RazorGuard database."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "customer_id": {
                 "type": "string",
-                "description": "Customer identifier."
+                "description": "Customer identifier.",
             }
         },
-        "required": ["customer_id"]
-    }
+        "required": ["customer_id"],
+    },
 }
-
 
 transaction_analysis_tool = {
     "type": "function",
@@ -149,58 +159,93 @@ transaction_analysis_tool = {
         "properties": {
             "amount": {
                 "type": "number",
-                "description": "Current transaction amount."
+                "description": "Current transaction amount.",
             },
             "average_amount": {
                 "type": "number",
-                "description": "Historical average transaction amount."
+                "description": "Historical average transaction amount.",
             },
             "transaction_count": {
                 "type": "integer",
-                "description": "Number of historical transactions."
-            }
+                "description": "Number of historical transactions.",
+            },
         },
-        "required": [
-            "amount",
-            "average_amount",
-            "transaction_count"
-        ]
-    }
+        "required": ["amount", "average_amount", "transaction_count"],
+    },
 }
-
 
 device_tool = {
     "type": "function",
     "name": "check_device",
     "description": (
-        "Checks whether a device is associated with multiple "
-        "customer accounts."
+        "Checks whether an application-level device identifier is "
+        "associated with multiple customer accounts."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "device_id": {
                 "type": "string",
-                "description": "Device identifier."
+                "description": "Device identifier.",
             },
             "customer_id": {
                 "type": "string",
-                "description": "Current customer identifier."
-            }
+                "description": "Current customer identifier.",
+            },
         },
-        "required": [
-            "device_id",
-            "customer_id"
-        ]
-    }
+        "required": ["device_id", "customer_id"],
+    },
 }
 
+failed_payments_tool = {
+    "type": "function",
+    "name": "check_failed_payments",
+    "description": (
+        "Checks the customer's failed payment history, recent failures, "
+        "and repeated-failure-before-success patterns."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "customer_id": {
+                "type": "string",
+                "description": "Customer identifier.",
+            },
+        },
+        "required": ["customer_id"],
+    },
+}
+
+location_tool = {
+    "type": "function",
+    "name": "check_location",
+    "description": (
+        "Compares the current transaction location against the customer's "
+        "recorded historical locations."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "customer_id": {
+                "type": "string",
+                "description": "Customer identifier.",
+            },
+            "location": {
+                "type": "string",
+                "description": "Current transaction location.",
+            },
+        },
+        "required": ["customer_id", "location"],
+    },
+}
 
 risk_tools = [
     customer_history_tool,
     velocity_tool,
     transaction_analysis_tool,
-    device_tool
+    device_tool,
+    failed_payments_tool,
+    location_tool,
 ]
 
 
@@ -208,10 +253,71 @@ risk_tools = [
 # GEMINI RISK AGENT
 # ==========================================
 
-def run_risk_agent(
+
+def _execute_tool(
     db: Session,
-    transaction_data: dict
-):
+    name: str,
+    args: dict,
+    transaction_data: dict,
+    collected_evidence: dict,
+) -> dict:
+    if name == "get_customer_history":
+        result = get_customer_history(
+            db=db,
+            customer_id=args.get("customer_id") or transaction_data.get("customer_id"),
+        )
+        collected_evidence["customer_history"] = result
+        return result
+
+    if name == "check_velocity":
+        result = check_velocity(
+            db=db,
+            customer_id=args.get("customer_id") or transaction_data.get("customer_id"),
+        )
+        collected_evidence["velocity"] = result
+        return result
+
+    if name == "analyze_transaction":
+        result = analyze_transaction(
+            amount=float(args.get("amount", transaction_data.get("amount", 0))),
+            average_amount=float(args.get("average_amount", 0)),
+            transaction_count=int(args.get("transaction_count", 0)),
+        )
+        collected_evidence["amount_analysis"] = result
+        return result
+
+    if name == "check_device":
+        result = check_device(
+            db=db,
+            device_id=args.get("device_id") or transaction_data.get("device_id"),
+            customer_id=args.get("customer_id") or transaction_data.get("customer_id"),
+        )
+        collected_evidence["device"] = result
+        return result
+
+    if name == "check_failed_payments":
+        result = check_failed_payments(
+            db=db,
+            customer_id=args.get("customer_id") or transaction_data.get("customer_id"),
+            current_status=transaction_data.get("payment_status", "SUCCESS"),
+        )
+        collected_evidence["failure_analysis"] = result
+        return result
+
+    if name == "check_location":
+        result = check_location(
+            db=db,
+            customer_id=args.get("customer_id") or transaction_data.get("customer_id"),
+            location=args.get("location") or transaction_data.get("location"),
+        )
+        collected_evidence["location_analysis"] = result
+        return result
+
+    return {"error": f"Unknown tool requested: {name}"}
+
+
+def run_risk_agent(db: Session, transaction_data: dict):
+    client = _get_client()
 
     prompt = f"""
 You are RazorGuard AI, an AI payment risk investigation agent.
@@ -223,8 +329,8 @@ IMPORTANT RULES:
 1. Use only verified tool results as evidence.
 2. Never invent customer history.
 3. Never invent device information.
-4. Never invent transaction velocity.
-5. Never invent transaction patterns.
+4. Never invent transaction velocity or location history.
+5. Never invent failed payment history.
 6. Do not modify any numerical risk score.
 7. Clearly identify unavailable evidence.
 8. Do not assume an unavailable signal is safe.
@@ -239,6 +345,8 @@ Available investigation tools:
 - check_velocity
 - analyze_transaction
 - check_device
+- check_failed_payments
+- check_location
 
 Investigate the transaction systematically.
 
@@ -247,166 +355,67 @@ investigation explaining what the tools found.
 """
 
     interaction = client.interactions.create(
-        model="gemini-3.5-flash-lite",
+        model=GEMINI_MODEL,
         input=prompt,
-        tools=risk_tools
+        tools=risk_tools,
     )
 
     tool_calls = []
     collected_evidence = {}
+    max_turns = 5
 
-    # --------------------------------------
-    # Process requested tools
-    # --------------------------------------
+    for _ in range(max_turns):
+        function_calls = [
+            step for step in interaction.steps if step.type == "function_call"
+        ]
 
-    function_calls = [
-        step
-        for step in interaction.steps
-        if step.type == "function_call"
-    ]
+        if not function_calls:
+            break
 
-    if not function_calls:
-        return {
-            "agent_response": interaction.output_text,
-            "tool_calls": [],
-            "evidence": {}
-        }
+        function_results = []
+        for step in function_calls:
+            name = step.name
+            args = step.arguments or {}
 
-    for step in function_calls:
-
-        name = step.name
-        args = step.arguments
-
-        tool_calls.append({
-            "tool": name,
-            "arguments": args
-        })
-
-        # -------------------------------
-        # Customer history
-        # -------------------------------
-
-        if name == "get_customer_history":
-
-            result = get_customer_history(
+            result = _execute_tool(
                 db=db,
-                customer_id=args["customer_id"]
+                name=name,
+                args=args,
+                transaction_data=transaction_data,
+                collected_evidence=collected_evidence,
             )
 
-            collected_evidence["customer_history"] = result
-
-        # -------------------------------
-        # Velocity
-        # -------------------------------
-
-        elif name == "check_velocity":
-
-            result = check_velocity(
-                db=db,
-                customer_id=args["customer_id"]
-            )
-
-            collected_evidence["velocity"] = result
-
-        # -------------------------------
-        # Amount analysis
-        # -------------------------------
-
-        elif name == "analyze_transaction":
-
-            result = analyze_transaction(
-                amount=args["amount"],
-                average_amount=args["average_amount"],
-                transaction_count=args["transaction_count"]
-            )
-
-            collected_evidence["amount_analysis"] = result
-
-        # -------------------------------
-        # Device analysis
-        # -------------------------------
-
-        elif name == "check_device":
-
-            result = check_device(
-                db=db,
-                device_id=args["device_id"],
-                customer_id=args["customer_id"]
-            )
-
-            collected_evidence["device"] = result
-
-        else:
-
-            result = {
-                "error": "Unknown tool requested"
-            }
-
-        print("\n================================")
-        print("AI AGENT TOOL")
-        print("================================")
-        print(f"Tool: {name}")
-        print(f"Arguments: {args}")
-        print(f"Result: {result}")
-
-    # --------------------------------------
-    # Send tool results back to Gemini
-    # --------------------------------------
-
-    function_results = []
-
-    for step in function_calls:
-
-        name = step.name
-        args = step.arguments
-
-        if name == "get_customer_history":
-
-            result = collected_evidence["customer_history"]
-
-        elif name == "check_velocity":
-
-            result = collected_evidence["velocity"]
-
-        elif name == "analyze_transaction":
-
-            result = collected_evidence["amount_analysis"]
-
-        elif name == "check_device":
-
-            result = collected_evidence["device"]
-
-        else:
-
-            result = {
-                "error": "Unknown tool requested"
-            }
-
-        function_results.append({
-            "type": "function_result",
-            "name": name,
-            "call_id": step.id,
-            "result": [
+            tool_calls.append(
                 {
-                    "type": "text",
-                    "text": json.dumps(result)
+                    "tool": name,
+                    "arguments": args,
+                    "result": result,
                 }
-            ]
-        })
+            )
 
-    # --------------------------------------
-    # Final Gemini investigation
-    # --------------------------------------
+            function_results.append(
+                {
+                    "type": "function_result",
+                    "name": name,
+                    "call_id": step.id,
+                    "result": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(result),
+                        }
+                    ],
+                }
+            )
 
-    final_interaction = client.interactions.create(
-        model="gemini-3.5-flash-lite",
-        previous_interaction_id=interaction.id,
-        input=function_results,
-        tools=risk_tools
-    )
+        interaction = client.interactions.create(
+            model=GEMINI_MODEL,
+            previous_interaction_id=interaction.id,
+            input=function_results,
+            tools=risk_tools,
+        )
 
     return {
-        "agent_response": final_interaction.output_text,
+        "agent_response": getattr(interaction, "output_text", "") or "",
         "tool_calls": tool_calls,
-        "evidence": collected_evidence
+        "evidence": collected_evidence,
     }

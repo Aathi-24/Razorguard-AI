@@ -7,12 +7,14 @@ from pydantic import BaseModel
 
 load_dotenv()
 
-api_key = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-if not api_key:
-    raise ValueError("GEMINI_API_KEY is not set in .env")
 
-client = genai.Client(api_key=api_key)
+def _get_client():
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is not set in .env")
+    return genai.Client(api_key=api_key)
 
 
 class InvestigationResult(BaseModel):
@@ -25,8 +27,10 @@ class InvestigationResult(BaseModel):
 def investigate_risk(
     transaction_data: dict,
     intelligence: dict,
-    risk_result: dict
+    risk_result: dict,
 ):
+    client = _get_client()
+
     prompt = f"""
 You are RazorGuard AI, an AI payment risk investigator.
 
@@ -40,7 +44,7 @@ Do not change the numerical risk score.
 TRANSACTION:
 {transaction_data}
 
-CUSTOMER INTELLIGENCE:
+CUSTOMER INTELLIGENCE & AGENT EVIDENCE:
 {intelligence}
 
 RISK ENGINE RESULT:
@@ -74,7 +78,7 @@ Return the result using the required structured format.
 """
 
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model=GEMINI_MODEL,
         contents=prompt,
         config={
             "response_mime_type": "application/json",
