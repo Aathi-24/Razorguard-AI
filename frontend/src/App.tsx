@@ -13,7 +13,7 @@ import { api } from "./api/client";
 import { AnalyzeModal } from "./components/AnalyzeModal";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { AuditTrailView } from "./components/AuditTrailView";
-import { InvestigationPanel } from "./components/InvestigationPanel";
+import { InvestigationModal } from "./components/InvestigationModal";
 import { OverviewCards } from "./components/OverviewCards";
 import { TransactionsTable } from "./components/TransactionsTable";
 import type {
@@ -79,9 +79,9 @@ export default function App() {
 
       setSelectedTx((prev) => {
         if (prev && txData.some((t) => t.transaction_id === prev.transaction_id)) {
-          return txData.find((t) => t.transaction_id === prev.transaction_id) || txData[0] || null;
+          return txData.find((t) => t.transaction_id === prev.transaction_id) || null;
         }
-        return txData[0] || null;
+        return null;
       });
     } catch (err) {
       setError(
@@ -96,6 +96,22 @@ export default function App() {
 
   useEffect(() => {
     loadDashboard();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    function handleFocus() {
+      loadDashboard();
+    }
+    window.addEventListener("focus", handleFocus);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadDashboard();
+      }
+    }, 10000);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      window.clearInterval(interval);
+    };
   }, [loadDashboard]);
 
   const loadTransactionDetail = useCallback(async (tx: TransactionRecord | null) => {
@@ -231,33 +247,23 @@ export default function App() {
 
         {/* Tab Views */}
         {activeTab === "monitoring" && (
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-            <div className="xl:col-span-7">
-              <TransactionsTable
-                transactions={transactions}
-                selectedTxId={selectedTx?.transaction_id ?? null}
-                onSelectTransaction={setSelectedTx}
-                filters={filters}
-                onFiltersChange={setFilters}
-                onResetFilters={() =>
-                  setFilters({
-                    risk_level: "",
-                    decision: "",
-                    customer_id: "",
-                    date_from: "",
-                    date_to: "",
-                  })
-                }
-              />
-            </div>
-            <div className="xl:col-span-5">
-              <InvestigationPanel
-                transaction={selectedTx}
-                investigation={selectedInvestigation}
-                audit={selectedAudit}
-                loading={detailLoading}
-              />
-            </div>
+          <div className="w-full">
+            <TransactionsTable
+              transactions={transactions}
+              selectedTxId={selectedTx?.transaction_id ?? null}
+              onSelectTransaction={setSelectedTx}
+              filters={filters}
+              onFiltersChange={setFilters}
+              onResetFilters={() =>
+                setFilters({
+                  risk_level: "",
+                  decision: "",
+                  customer_id: "",
+                  date_from: "",
+                  date_to: "",
+                })
+              }
+            />
           </div>
         )}
 
@@ -351,6 +357,14 @@ export default function App() {
           />
         )}
       </main>
+
+      <InvestigationModal
+        transaction={selectedTx}
+        investigation={selectedInvestigation}
+        audit={selectedAudit}
+        loading={detailLoading}
+        onClose={() => setSelectedTx(null)}
+      />
 
       <AnalyzeModal
         open={modalOpen}

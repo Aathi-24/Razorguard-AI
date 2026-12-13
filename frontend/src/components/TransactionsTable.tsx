@@ -47,7 +47,7 @@ export function TransactionsTable({
     <div className="rounded-xl border border-[#1E2942] bg-[#0D1322] shadow-lg shadow-black/20">
       <div className="border-b border-[#1E2942] p-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
             <Filter className="h-4 w-4 text-sky-400" />
             <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-200">
               Transaction Monitoring

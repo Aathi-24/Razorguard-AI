@@ -460,6 +460,70 @@ class RazorGuardEndToEndTests(unittest.TestCase):
         self.assertEqual(inv.status_code, 200)
         self.assertIsInstance(inv.json()["structured_evidence"], dict)
 
+    @patch("main.razorpay_client.order.fetch")
+    @patch("main.razorpay_client.payment.fetch")
+    @patch("main.investigate_risk", side_effect=_mock_investigate)
+    @patch("main.run_risk_agent", side_effect=_mock_agent)
+    def test_11_checkout_verify_and_record_failure(self, _agent, _inv, mock_pay_fetch, mock_order_fetch):
+        order_id = "order_chk_001"
+        payment_id = "pay_chk_001"
+        sig = hmac.new(
+            b"rzp_test_secret",
+            f"{order_id}|{payment_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+        mock_pay_fetch.return_value = {
+            "id": payment_id,
+            "amount": 50000,
+            "currency": "INR",
+            "notes": {"customer_id": "chk@example.com", "device_id": "dev_chk_1"},
+        }
+        mock_order_fetch.return_value = {"id": order_id, "notes": {}}
+
+        # Invalid signature -> 400
+        bad_res = self.client.post(
+            "/payments/verify",
+            json={
+                "razorpay_payment_id": payment_id,
+                "razorpay_order_id": order_id,
+                "razorpay_signature": "invalid_sig",
+            },
+        )
+        self.assertEqual(bad_res.status_code, 400)
+
+        # Valid signature -> processed & saved
+        ok_res = self.client.post(
+            "/payments/verify",
+            json={
+                "razorpay_payment_id": payment_id,
+                "razorpay_order_id": order_id,
+                "razorpay_signature": sig,
+                "amount": 500,
+                "customer_id": "chk@example.com",
+                "device_id": "dev_chk_1",
+            },
+        )
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertEqual(ok_res.json()["status"], "processed")
+        self.assertEqual(ok_res.json()["transaction_id"], payment_id)
+
+        # Record failure from checkout
+        fail_res = self.client.post(
+            "/payments/record-failure",
+            json={
+                "payment_id": "pay_chk_fail_1",
+                "order_id": "order_chk_002",
+                "amount": 500,
+                "customer_id": "chk@example.com",
+                "device_id": "dev_chk_1",
+                "error_reason": "payment_failed",
+                "error_description": "Bank declined",
+            },
+        )
+        self.assertEqual(fail_res.status_code, 200)
+        self.assertEqual(fail_res.json()["payment_status"], "FAILED")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

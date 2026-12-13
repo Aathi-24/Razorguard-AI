@@ -25,7 +25,12 @@ from razorpay_client import client as razorpay_client
 from risk_agent import run_risk_agent
 from risk_engine import calculate_risk
 from risk_intelligence import generate_intelligence
-from schemas import PaymentOrderRequest, TransactionRequest
+from schemas import (
+    PaymentFailureRequest,
+    PaymentOrderRequest,
+    PaymentVerifyRequest,
+    TransactionRequest,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -738,6 +743,140 @@ def create_payment_order(
         "amount": order["amount"],
         "currency": order["currency"],
         "key_id": key_id,
+    }
+
+
+@app.post("/payments/verify")
+def verify_checkout_payment(
+    data: PaymentVerifyRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """
+    Verifies Razorpay Checkout signature and runs the risk pipeline immediately
+    so local test payments appear in the dashboard even without a public webhook tunnel.
+    Idempotent with POST /webhooks/razorpay via payment_id deduplication.
+    """
+    _check_rate_limit(request)
+
+    key_secret = os.getenv("RAZORPAY_KEY_SECRET")
+    if not key_secret:
+        raise HTTPException(
+            status_code=500,
+            detail="Razorpay secret key is not configured.",
+        )
+
+    signed_payload = f"{data.razorpay_order_id}|{data.razorpay_payment_id}".encode("utf-8")
+    expected_signature = hmac.new(
+        key_secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(data.razorpay_signature, expected_signature):
+        raise HTTPException(status_code=400, detail="Invalid Razorpay payment signature.")
+
+    existing = (
+        db.query(Transaction)
+        .filter(Transaction.transaction_id == data.razorpay_payment_id)
+        .first()
+    )
+    if existing:
+        return {
+            "status": "already_processed",
+            "transaction_id": data.razorpay_payment_id,
+            "risk_score": existing.risk_score,
+            "risk_level": existing.risk_level,
+            "decision": {"decision": existing.final_decision or existing.recommendation},
+        }
+
+    amount_in_rupees = data.amount
+    currency = "INR"
+    customer_id = data.customer_id
+    device_id = data.device_id
+    location = data.location
+
+    try:
+        payment = razorpay_client.payment.fetch(data.razorpay_payment_id)
+        if isinstance(payment, dict):
+            if payment.get("amount"):
+                amount_in_rupees = payment["amount"] / 100.0
+            currency = payment.get("currency", currency)
+            notes = payment.get("notes") if isinstance(payment.get("notes"), dict) else {}
+            customer_id = customer_id or notes.get("customer_id") or payment.get("email")
+            device_id = device_id or notes.get("device_id")
+            location = location or notes.get("location")
+    except Exception as error:
+        logger.warning("Could not fetch payment %s from Razorpay API: %s", data.razorpay_payment_id, error)
+
+    if (not customer_id or not device_id) and data.razorpay_order_id:
+        try:
+            order = razorpay_client.order.fetch(data.razorpay_order_id)
+            if isinstance(order, dict):
+                if not amount_in_rupees and order.get("amount"):
+                    amount_in_rupees = order["amount"] / 100.0
+                order_notes = order.get("notes") if isinstance(order.get("notes"), dict) else {}
+                customer_id = customer_id or order_notes.get("customer_id")
+                device_id = device_id or order_notes.get("device_id")
+                location = location or order_notes.get("location")
+        except Exception as error:
+            logger.warning("Could not fetch order %s from Razorpay API: %s", data.razorpay_order_id, error)
+
+    transaction_req = TransactionRequest(
+        transaction_id=data.razorpay_payment_id,
+        order_id=data.razorpay_order_id,
+        amount=max(0.01, float(amount_in_rupees or 0.01)),
+        currency=currency,
+        customer_id=customer_id,
+        payment_status="SUCCESS",
+        device_id=device_id,
+        location=location,
+    )
+
+    result = process_risk_pipeline(db=db, transaction=transaction_req)
+    return {
+        "status": "processed",
+        **result,
+    }
+
+
+@app.post("/payments/record-failure")
+def record_checkout_failure(
+    data: PaymentFailureRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Records a failed Razorpay Checkout attempt and runs failure intelligence."""
+    _check_rate_limit(request)
+
+    payment_id = data.payment_id or f"pay_fail_{uuid.uuid4().hex[:14]}"
+    existing = (
+        db.query(Transaction)
+        .filter(Transaction.transaction_id == payment_id)
+        .first()
+    )
+    if existing:
+        return {
+            "status": "already_processed",
+            "transaction_id": payment_id,
+        }
+
+    transaction_req = TransactionRequest(
+        transaction_id=payment_id,
+        order_id=data.order_id,
+        amount=data.amount,
+        currency="INR",
+        customer_id=data.customer_id,
+        payment_status="FAILED",
+        failure_reason=data.error_description or data.error_reason or "Payment failed at checkout",
+        device_id=data.device_id,
+        location=data.location,
+    )
+
+    result = process_risk_pipeline(db=db, transaction=transaction_req)
+    return {
+        "status": "processed",
+        **result,
     }
 
 
